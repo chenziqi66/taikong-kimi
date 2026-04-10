@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>太空方块消除 - 3D Puzzle</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            overflow: hidden;
+            background: #000;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        #game-container {
+            width: 100vw;
+            height: 100vh;
+            position: relative;
+        }
+        canvas {
+            display: block;
+        }
+        #ui-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+        #scoreboard {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #fff;
+            text-shadow: 0 0 10px #0ff, 0 0 20px #0ff;
+        }
+        #scoreboard h2 {
+            font-size: 18px;
+            margin-bottom: 8px;
+            color: #0ff;
+            letter-spacing: 2px;
+        }
+        #score {
+            font-size: 36px;
+            font-weight: bold;
+            color: #fff;
+            text-shadow: 0 0 15px #f0f, 0 0 30px #f0f;
+        }
+        #level {
+            font-size: 16px;
+            margin-top: 10px;
+            color: #ff0;
+            text-shadow: 0 0 10px #ff0;
+        }
+        #combo {
+            font-size: 24px;
+            margin-top: 5px;
+            color: #f00;
+            text-shadow: 0 0 10px #f00;
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+        #combo.active {
+            opacity: 1;
+        }
+        #message {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #fff;
+            font-size: 48px;
+            font-weight: bold;
+            text-shadow: 0 0 20px #f0f, 0 0 40px #f0f;
+            opacity: 0;
+            transition: opacity 0.5s;
+            text-align: center;
+        }
+        #message.show {
+            opacity: 1;
+        }
+        #instructions {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: rgba(255,255,255,0.6);
+            font-size: 14px;
+            text-align: center;
+        }
+        #target-score {
+            font-size: 14px;
+            margin-top: 5px;
+            color: #0f0;
+            text-shadow: 0 0 10px #0f0;
+        }
+    </style>
+</head>
+<body>
+    <div id="game-container">
+        <div id="ui-overlay">
+            <div id="scoreboard">
+                <h2>SCORE</h2>
+                <div id="score">0</div>
+                <div id="level">关卡 1</div>
+                <div id="target-score">目标: 500</div>
+                <div id="combo">连击 x1</div>
+            </div>
+            <div id="message"></div>
+            <div id="instructions">点击两个相邻的同色方块进行消除</div>
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        const COLORS = [
+            0xff0040, // 红
+            0xff8800, // 橙
+            0xffff00, // 黄
+            0x00ff88, // 绿
+            0x0088ff, // 蓝
+            0xaa00ff  // 紫
+        ];
+
+        const GRID_WIDTH = 8;
+        const GRID_HEIGHT = 8;
+        const CUBE_SIZE = 1;
+        const CUBE_SPACING = 1.1;
+
+        let scene, camera, renderer;
+        let cubes = [];
+        let selectedCube = null;
+        let score = 0;
+        let level = 1;
+        let targetScore = 500;
+        let combo = 0;
+        let comboTimer = null;
+        let isAnimating = false;
+        let particles = [];
+        let starField;
+        let raycaster, mouse;
+        let hoveredCube = null;
+        let platform;
+
+        const cubeData = [];
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x000011, 0.02);
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 12, 10);
+            camera.lookAt(0, 0, 0);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setClearColor(0x000011);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.getElementById('game-container').appendChild(renderer.domElement);
+
+            const ambientLight = new THREE.AmbientLight(0x222244, 0.5);
+            scene.add(ambientLight);
+
+            const pointLight1 = new THREE.PointLight(0xff00ff, 1.5, 50);
+            pointLight1.position.set(10, 15, 10);
+            scene.add(pointLight1);
+
+            const pointLight2 = new THREE.PointLight(0x00ffff, 1.5, 50);
+            pointLight2.position.set(-10, 15, -10);
+            scene.add(pointLight2);
+
+            const pointLight3 = new THREE.PointLight(0xff8800, 1, 30);
+            pointLight3.position.set(0, 20, 0);
+            scene.add(pointLight3);
+
+            createPlatform();
+            createStarField();
+            createGrid();
+            initCubeData();
+
+            raycaster = new THREE.Raycaster();
+            mouse = new THREE.Vector2();
+
+            window.addEventListener('resize', onWindowResize);
+            window.addEventListener('mousemove', onMouseMove);
+            window.addEventListener('click', onMouseClick);
+
+            animate();
+        }
+
+        function createPlatform() {
+            const platformGeometry = new THREE.BoxGeometry(12, 0.5, 12);
+            const platformMaterial = new THREE.MeshStandardMaterial({
+                color: 0x111122,
+                metalness: 0.8,
+                roughness: 0.2,
+                emissive: 0x110022,
+                emissiveIntensity: 0.3
+            });
+            platform = new THREE.Mesh(platformGeometry, platformMaterial);
+            platform.position.y = -1;
+            platform.receiveShadow = true;
+            scene.add(platform);
+
+            const edgeGeometry = new THREE.BoxGeometry(12.5, 0.1, 12.5);
+            const edgeMaterial = new THREE.MeshBasicMaterial({
+                color: 0xff00ff,
+                transparent: true,
+                opacity: 0.5
+            });
+            const edge = new THREE.Mesh(edgeGeometry, edgeMaterial);
+            edge.position.y = -0.7;
+            scene.add(edge);
+
+            const gridHelper = new THREE.GridHelper(10, 10, 0x00ffff, 0x220044);
+            gridHelper.position.y = -0.74;
+            scene.add(gridHelper);
+        }
+
+        function createStarField() {
+            const starCount = 2000;
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(starCount * 3);
+            const colors = new Float32Array(starCount * 3);
+
+            for (let i = 0; i < starCount; i++) {
+                const i3 = i * 3;
+                const radius = 50 + Math.random() * 100;
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.random() * Math.PI;
+
+                positions[i3] = radius * Math.sin(phi) * Math.cos(theta);
+                positions[i3 + 1] = radius * Math.cos(phi);
+                positions[i3 + 2] = radius * Math.sin(phi) * Math.sin(theta);
+
+                const color = new THREE.Color();
+                color.setHSL(Math.random() * 0.2 + 0.5, 0.8, 0.8);
+                colors[i3] = color.r;
+                colors[i3 + 1] = color.g;
+                colors[i3 + 2] = color.b;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            const material = new THREE.PointsMaterial({
+                size: 0.5,
+                vertexColors: true,
+                transparent: true,
+                opacity: 0.8
+            });
+
+            starField = new THREE.Points(geometry, material);
+            scene.add(starField);
+        }
+
+        function createCubeMaterial(colorIndex) {
+            const color = COLORS[colorIndex];
+            return new THREE.MeshStandardMaterial({
+                color: color,
+                emissive: color,
+                emissiveIntensity: 0.4,
+                metalness: 0.3,
+                roughness: 0.4
+            });
+        }
+
+        function createCube(x, y, colorIndex) {
+            const geometry = new THREE.BoxGeometry(CUBE_SIZE * 0.95, CUBE_SIZE * 0.95, CUBE_SIZE * 0.95);
+            const material = createCubeMaterial(colorIndex);
+            const cube = new THREE.Mesh(geometry, material);
+
+            const worldX = (x - GRID_WIDTH / 2 + 0.5) * CUBE_SPACING;
+            const worldZ = (y - GRID_HEIGHT / 2 + 0.5) * CUBE_SPACING;
+
+            cube.position.set(worldX, CUBE_SIZE / 2, worldZ);
+            cube.castShadow = true;
+            cube.receiveShadow = true;
+
+            cube.userData = {
+                gridX: x,
+                gridY: y,
+                colorIndex: colorIndex,
+                originalEmissive: 0.4,
+                targetY: CUBE_SIZE / 2,
+                exists: true
+            };
+
+            scene.add(cube);
+            return cube;
+        }
+
+        function createGrid() {
+            for (let x = 0; x < GRID_WIDTH; x++) {
+                cubes[x] = [];
+                for (let y = 0; y < GRID_HEIGHT; y++) {
+                    const colorIndex = Math.floor(Math.random() * COLORS.length);
+                    cubes[x][y] = createCube(x, y, colorIndex);
+                }
+            }
+        }
+
+        function initCubeData() {
+            for (let x = 0; x < GRID_WIDTH; x++) {
+                cubeData[x] = [];
+                for (let y = 0; y < GRID_HEIGHT; y++) {
+                    cubeData[x][y] = {
+                        colorIndex: cubes[x][y].userData.colorIndex,
+                        exists: cubes[x][y].userData.exists
+                    };
+                }
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function getAllCubes() {
+            const allCubes = [];
+            for (let x = 0; x < GRID_WIDTH; x++) {
+                for (let y = 0; y < GRID_HEIGHT; y++) {
+                    if (cubes[x][y] && cubes[x][y].userData.exists) {
+                        allCubes.push(cubes[x][y]);
+                    }
+                }
+            }
+            return allCubes;
+        }
+
+        function onMouseMove(event) {
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(getAllCubes());
+
+            if (hoveredCube && hoveredCube !== selectedCube) {
+                hoveredCube.material.emissiveIntensity = hoveredCube.userData.originalEmissive;
+                hoveredCube.material.emissive.setHex(COLORS[hoveredCube.userData.colorIndex]);
+            }
+
+            if (intersects.length > 0) {
+                const cube = intersects[0].object;
+                if (cube.userData.exists) {
+                    hoveredCube = cube;
+                    if (cube !== selectedCube) {
+                        cube.material.emissiveIntensity = 0.8;
+                    }
+                }
+            } else {
+                hoveredCube = null;
+            }
+        }
+
+        function onMouseClick(event) {
+            if (isAnimating) return;
+
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(getAllCubes());
+
+            if (intersects.length > 0) {
+                const clickedCube = intersects[0].object;
+                handleCubeClick(clickedCube);
+            }
+        }
+
+        function handleCubeClick(cube) {
+            if (!cube.userData.exists) return;
+            
+            if (!selectedCube) {
+                selectedCube = cube;
+                cube.material.emissiveIntensity = 1.0;
+                cube.material.emissive.setHex(0xffffff);
+            } else if (selectedCube === cube) {
+                selectedCube.material.emissiveIntensity = selectedCube.userData.originalEmissive;
+                selectedCube.material.emissive.setHex(COLORS[selectedCube.userData.colorIndex]);
+                selectedCube = null;
+            } else {
+                const sameColor = selectedCube.userData.colorIndex === cube.userData.colorIndex;
+                const adjacent = isAdjacent(selectedCube, cube);
+                
+                if (adjacent && sameColor) {
+                    eliminateCubes(selectedCube, cube);
+                    selectedCube = null;
+                } else {
+                    selectedCube.material.emissiveIntensity = selectedCube.userData.originalEmissive;
+                    selectedCube.material.emissive.setHex(COLORS[selectedCube.userData.colorIndex]);
+                    selectedCube = cube;
+                    cube.material.emissiveIntensity = 1.0;
+                    cube.material.emissive.setHex(0xffffff);
+                }
+            }
+        }
+
+        function isAdjacent(cube1, cube2) {
+            const x1 = cube1.userData.gridX;
+            const y1 = cube1.userData.gridY;
+            const x2 = cube2.userData.gridX;
+            const y2 = cube2.userData.gridY;
+            const dx = Math.abs(x1 - x2);
+            const dy = Math.abs(y1 - y2);
+            const adjacent = (dx === 1 && dy === 0) || (dx === 0 && dy === 1);
+            return adjacent;
+        }
+
+        function eliminateCubes(cube1, cube2) {
+            isAnimating = true;
+
+            createExplosion(cube1.position.clone(), COLORS[cube1.userData.colorIndex]);
+            createExplosion(cube2.position.clone(), COLORS[cube2.userData.colorIndex]);
+
+            combo++;
+            updateCombo();
+            
+            const points = 10 * combo;
+            score += points;
+            updateScore();
+
+            scene.remove(cube1);
+            scene.remove(cube2);
+
+            cube1.userData.exists = false;
+            cube2.userData.exists = false;
+            cubes[cube1.userData.gridX][cube1.userData.gridY] = null;
+            cubes[cube2.userData.gridX][cube2.userData.gridY] = null;
+
+            setTimeout(() => {
+                dropCubes();
+            }, 200);
+        }
+
+        function createExplosion(position, color) {
+            const particleCount = 30;
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(particleCount * 3);
+            const velocities = [];
+
+            for (let i = 0; i < particleCount; i++) {
+                positions[i * 3] = position.x;
+                positions[i * 3 + 1] = position.y;
+                positions[i * 3 + 2] = position.z;
+
+                velocities.push({
+                    x: (Math.random() - 0.5) * 0.3,
+                    y: (Math.random() - 0.5) * 0.3 + 0.2,
+                    z: (Math.random() - 0.5) * 0.3
+                });
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+            const material = new THREE.PointsMaterial({
+                color: color,
+                size: 0.15,
+                transparent: true,
+                opacity: 1
+            });
+
+            const particleSystem = new THREE.Points(geometry, material);
+            particleSystem.userData = {
+                velocities: velocities,
+                life: 1.0
+            };
+            
+            scene.add(particleSystem);
+            particles.push(particleSystem);
+        }
+
+        function dropCubes() {
+            let dropped = false;
+
+            for (let x = 0; x < GRID_WIDTH; x++) {
+                for (let y = GRID_HEIGHT - 1; y >= 0; y--) {
+                    if (cubes[x][y] === null) {
+                        for (let aboveY = y - 1; aboveY >= 0; aboveY--) {
+                            if (cubes[x][aboveY] !== null) {
+                                const cube = cubes[x][aboveY];
+                                cubes[x][y] = cube;
+                                cubes[x][aboveY] = null;
+                                cube.userData.gridY = y;
+                                const worldZ = (y - GRID_HEIGHT / 2 + 0.5) * CUBE_SPACING;
+                                cube.userData.targetZ = worldZ;
+                                dropped = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                for (let y = 0; y < GRID_HEIGHT; y++) {
+                    if (cubes[x][y] === null) {
+                        const colorIndex = Math.floor(Math.random() * COLORS.length);
+                        const cube = createCube(x, y, colorIndex);
+                        cube.position.y = 15;
+                        cube.userData.targetY = CUBE_SIZE / 2;
+                        cubes[x][y] = cube;
+                        dropped = true;
+                    }
+                }
+            }
+
+            if (dropped) {
+                setTimeout(() => {
+                    isAnimating = false;
+                    checkLevelComplete();
+                }, 500);
+            } else {
+                isAnimating = false;
+                checkLevelComplete();
+            }
+        }
+
+        function updateCombo() {
+            const comboElement = document.getElementById('combo');
+            if (combo > 1) {
+                comboElement.textContent = `连击 x${combo}`;
+                comboElement.classList.add('active');
+            }
+
+            if (comboTimer) clearTimeout(comboTimer);
+            comboTimer = setTimeout(() => {
+                combo = 0;
+                comboElement.classList.remove('active');
+            }, 2000);
+        }
+
+        function updateScore() {
+            document.getElementById('score').textContent = score;
+        }
+
+        function checkLevelComplete() {
+            if (score >= targetScore) {
+                level++;
+                targetScore = Math.floor(targetScore * 1.5);
+                document.getElementById('level').textContent = `关卡 ${level}`;
+                document.getElementById('target-score').textContent = `目标: ${targetScore}`;
+                
+                showMessage(`关卡 ${level - 1} 完成!`);
+                
+                resetBoard();
+            }
+        }
+
+        function showMessage(text) {
+            const messageElement = document.getElementById('message');
+            messageElement.textContent = text;
+            messageElement.classList.add('show');
+            
+            setTimeout(() => {
+                messageElement.classList.remove('show');
+            }, 2000);
+        }
+
+        function resetBoard() {
+            for (let x = 0; x < GRID_WIDTH; x++) {
+                for (let y = 0; y < GRID_HEIGHT; y++) {
+                    if (cubes[x][y]) {
+                        scene.remove(cubes[x][y]);
+                    }
+                }
+            }
+            cubes = [];
+            createGrid();
+            initCubeData();
+            selectedCube = null;
+            isAnimating = false;
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const time = Date.now() * 0.001;
+
+            if (starField) {
+                starField.rotation.y = time * 0.02;
+                starField.rotation.x = time * 0.01;
+            }
+
+            for (let x = 0; x < GRID_WIDTH; x++) {
+                for (let y = 0; y < GRID_HEIGHT; y++) {
+                    const cube = cubes[x][y];
+                    if (cube && cube.userData.targetY !== undefined) {
+                        const targetY = cube.userData.targetY;
+                        if (cube.position.y > targetY) {
+                            cube.position.y += (targetY - cube.position.y) * 0.15;
+                            if (Math.abs(cube.position.y - targetY) < 0.01) {
+                                cube.position.y = targetY;
+                            }
+                        }
+                    }
+                    if (cube && cube.userData.targetZ !== undefined) {
+                        const targetZ = cube.userData.targetZ;
+                        if (Math.abs(cube.position.z - targetZ) > 0.01) {
+                            cube.position.z += (targetZ - cube.position.z) * 0.15;
+                            if (Math.abs(cube.position.z - targetZ) < 0.01) {
+                                cube.position.z = targetZ;
+                                delete cube.userData.targetZ;
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const particle = particles[i];
+                const positions = particle.geometry.attributes.position.array;
+                const velocities = particle.userData.velocities;
+
+                particle.userData.life -= 0.02;
+
+                for (let j = 0; j < velocities.length; j++) {
+                    positions[j * 3] += velocities[j].x;
+                    positions[j * 3 + 1] += velocities[j].y;
+                    positions[j * 3 + 2] += velocities[j].z;
+                    velocities[j].y -= 0.01;
+                }
+
+                particle.geometry.attributes.position.needsUpdate = true;
+                particle.material.opacity = particle.userData.life;
+
+                if (particle.userData.life <= 0) {
+                    scene.remove(particle);
+                    particles.splice(i, 1);
+                }
+            }
+
+            if (platform) {
+                platform.position.y = -1 + Math.sin(time * 0.5) * 0.1;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        init();
+    </script>
+</body>
+</html>
